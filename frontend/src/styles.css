@@ -1,0 +1,23 @@
+:root { color-scheme: light dark; --bg:#f7f8fa; --fg:#14171c; --card:#fff; --line:#d5d9e0; --accent:#2457d6; --warn:#fff4d6; --err:#b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#14171c; --fg:#e8eaee; --card:#1d2128; --line:#333a45; --accent:#7ea2ff; --warn:#3a3118; --err:#ff8a80; } }
+body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui, sans-serif; }
+main { max-width:980px; margin:0 auto; padding:16px; }
+h1 { margin:.2em 0 0; } h2 { margin:1.4em 0 .4em; font-size:1.15rem; } h3 { font-size:1rem; margin:1em 0 .3em; }
+section, .box { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 16px; margin:12px 0; }
+.box.warn, .warn { background:var(--warn); }
+.err { color:var(--err); }
+.hint { opacity:.75; font-size:.9rem; }
+textarea, input, select { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:4px; background:var(--bg); color:var(--fg); }
+textarea { width:100%; box-sizing:border-box; display:block; margin-bottom:8px; }
+button { font:inherit; padding:4px 10px; border:1px solid var(--line); border-radius:4px; background:var(--card); color:var(--fg); cursor:pointer; }
+button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+button.link { border:none; background:none; color:var(--accent); padding:0; }
+button:disabled { opacity:.5; cursor:not-allowed; }
+.steps { list-style:none; padding:0; } .card { border:1px solid var(--line); border-radius:6px; padding:8px 12px; margin:8px 0; }
+.card header { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; }
+.cond, .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:4px 0; } label { display:inline-flex; gap:6px; align-items:center; margin-right:12px; }
+fieldset { border:1px solid var(--line); border-radius:6px; margin:8px 0; }
+table { border-collapse:collapse; width:100%; margin:8px 0; } th, td { text-align:left; border-bottom:1px solid var(--line); padding:4px 8px; vertical-align:top; }
+.mono, code, pre { font-family:ui-monospace, Menlo, Consolas, monospace; font-size:.85rem; }
+.rawlist { padding-left:0; list-style:none; } .rawlist pre { margin:2px 0 8px; white-space:pre-wrap; word-break:break-all; background:var(--bg); padding:6px; border-radius:4px; }
+.lineno { font-size:.8rem; opacity:.7; } .lines { word-break:break-word; } .detail { font-size:.85rem; opacity:.8; } .quota { font-size:.85rem; opacity:.8; }
