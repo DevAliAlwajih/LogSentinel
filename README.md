@@ -32,8 +32,10 @@ locally. Malicious text inside logs cannot prompt-inject the model because it ne
 | `internal/ingest` | Streaming JSONL/CSV reader with bounded line length, exact malformed-line accounting (invalid UTF-8, bad JSON/CSV/IP/timestamp are counted, never fatal), field/time normalisation, keeps the **original line number** per record |
 | `internal/engine` | Executes plan steps: `filter`, `group_count`, `threshold`, `sequence` (A then B within window per key), `sort_limit`; every step returns supporting line numbers |
 | `internal/plan` | Plan DSL, strict decoding, whitelists, size limits |
-| `internal/ai` (Day 2) | Provider interface (Gemini, Groq, OpenRouter), 8 s total deadline, failover, local rule-based fallback |
-| `internal/quota` (Day 2) | Shared call/token budget with atomic reserve → commit/refund |
+| `internal/ai` | Question masking, fixed no-data prompt, Gemini/Groq/OpenRouter adapters (`net/http`), 8 s total deadline, failover, one repair retry, circuit breaker, plan cache, offline rule-based fallback |
+| `internal/quota` | Shared + per-user call/token budget; atomic reserve → commit/release under one mutex |
+| `internal/api` | JSON API: `/api/load`, `/api/ask`, `/api/execute` (no AI), `/api/rows` (raw lines), `/api/quota`; size limits, panic recovery, security headers |
+| `frontend/` | React + TypeScript console: editable step cards, instant re-run, trace, evidence line numbers, raw lines rendered as inert text |
 | `cmd/gen` | Deterministic 50k-row dataset generator (seeded, hostile content included) |
 
 ## Query plan DSL (what the AI produces, what the analyst edits)
@@ -59,15 +61,45 @@ Performance: the 10-minute sequence question over the 50,000-row sample runs in 
 
 ## Status
 
-- Day 1: repo + README, dataset generator, ingest, plan DSL, execution engine with tests (this commit series).
-- Day 2: AI translation/recovery layer, quota/safety controls, React investigation UI.
-- Day 3: adversarial and concurrency tests, UI tests, cleanup.
+- Day 1 (done): repo + README, dataset generator, ingest, plan DSL, execution engine with tests.
+- Day 2 (done): AI translation/recovery layer, quota/safety controls, HTTP API, React investigation UI.
+- Day 3: adversarial and concurrency test expansion, more UI tests, cleanup.
 
 ## Security notes
 
 - API keys come from environment variables; `.env` is git-ignored.
 - Lines longer than the cap are counted as malformed, never buffered unbounded.
 - UI renders all log text as plain text (no `dangerouslySetInnerHTML`).
+
+## How the zero-leak guarantee works
+
+1. `internal/ai` is the only code that talks to a provider, and it never receives log data: its inputs are the
+   fixed system prompt and the analyst's *question*. Tests capture the real HTTP request bodies and assert that
+   no literal from the question (IP, email, quoted text, path, token) appears, including in repair retries.
+2. Literals in the question are masked (`{IP_1}`, `{STR_1}`, `{PATH_1}`, ...), an unterminated quote masks the rest of
+   the text, and placeholders are restored locally in the model's JSON. Unknown placeholders are rejected.
+3. Model output is untrusted: it must pass `plan.Decode` (strict, whitelisted, size-limited) or it is discarded.
+4. Validation errors sent back for the repair retry are masked too.
+
+## Time and quota budgets
+
+- `/api/ask` has a hard 8 s cap. The translator spends at most 7 s (3.5 s per provider attempt, failover in order),
+  keeping time for the local fallback and execution. If every provider fails, hangs or is out of quota, the offline
+  rule-based translator answers common questions and the UI says so.
+- Quota: every AI call first reserves its worst-case tokens atomically (global + per user). Calls rejected before
+  processing are released; timeouts stay charged. Per-user identity is the TCP peer address, not a header.
+
+## Running
+
+```
+cp .env.example .env            # add your keys (never commit .env)
+cd frontend && npm install && npm run build && cd ..
+go run ./cmd/server -static frontend/dist -data data/sample.log   # http://127.0.0.1:8080
+# development: go run ./cmd/server  and  cd frontend && npm run dev
+```
+
+Without any API key the server runs in offline mode (rule-based translator only).
+The API has no authentication: keep it on localhost or behind a trusted proxy.
 
 ## Development
 
