@@ -63,7 +63,7 @@ Performance: the 10-minute sequence question over the 50,000-row sample runs in 
 
 - Day 1 (done): repo + README, dataset generator, ingest, plan DSL, execution engine with tests.
 - Day 2 (done): AI translation/recovery layer, quota/safety controls, HTTP API, React investigation UI.
-- Day 3: adversarial and concurrency test expansion, more UI tests, cleanup.
+- Day 3 (done, code freeze): adversarial + concurrency tests, fuzzing, UI tests, hardening, cleanup, CI.
 
 ## Security notes
 
@@ -100,6 +100,31 @@ go run ./cmd/server -static frontend/dist -data data/sample.log   # http://127.0
 
 Without any API key the server runs in offline mode (rule-based translator only).
 The API has no authentication: keep it on localhost or behind a trusted proxy.
+
+## Testing strategy
+
+| Layer | What is proven |
+|---|---|
+| Engine | Output equals ground truth on the 50k dataset; equals an independent O(n^2) reference on 300 random datasets with timestamp ties; order-independent; safe under 32 concurrent runs on shared data |
+| Ingest | Fuzzed: any bytes in, every line accounted for exactly once, ascending line numbers, bounded valid fields |
+| Plan | Fuzzed: anything accepted re-validates and round-trips; every validated plan runs on the engine without error |
+| Masking | Property test (random IPs, e-mails, tokens, paths, unicode phrases, odd punctuation) captures real provider request bodies, including repair retries, and asserts no literal ever appears; fuzzed invariants |
+| Quota | 2000 racing reservations grant exactly the budget; mixed commit/release churn never breaks `used <= limit` |
+| AI layer | Failover, per-attempt and total 8 s caps, hanging/slow/erroring/garbage/oversized providers, provider panics, cancelled requests, circuit breaker, cache |
+| API | Slowloris, pathological JSON, upload cap, eviction races, client disconnects, 200-request mixed-failure storm within the budget |
+| UI | Editing every step type, no-AI re-run, trace, evidence and raw lines as inert text, paging, API errors/timeouts, stale-response races |
+
+Bugs found by this suite and fixed: adjacent quoted literals escaped masking; placeholder restore depended on map order;
+unterminated quotes exposed text; a panicking provider leaked its quota reservation; UI showed stale answers.
+
+`make fuzz` runs every fuzz target for 30 s (`FUZZTIME=5m make fuzz` for longer).
+
+## Known limits
+
+- No authentication and per-user quota is keyed by TCP peer address (all users behind one proxy share it).
+- Free-tier model names and limits change; override with `GROQ_MODEL`, `GEMINI_MODEL`, `OPENROUTER_MODEL`.
+- Everything is held in memory (default: 4 datasets, 1 GiB total, 256 MiB per upload).
+- The offline translator understands a small set of question patterns only.
 
 ## Development
 
