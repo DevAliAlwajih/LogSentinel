@@ -139,6 +139,25 @@ func (t *Translator) build(raw string, m *Masker, question string) (*plan.Plan, 
 	return p, nil
 }
 
+var unlimited = quota.New(quota.Limits{})
+
+func (t *Translator) quota() *quota.Manager {
+	if t.Quota == nil {
+		return unlimited
+	}
+	return t.Quota
+}
+
+// safeComplete converts a provider panic into an error so a reservation can never be leaked.
+func safeComplete(ctx context.Context, p Provider, r Request) (resp Response, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = &CallError{Provider: p.Name(), Sent: true, Err: fmt.Errorf("provider panicked")}
+		}
+	}()
+	return p.Complete(ctx, r)
+}
+
 // Translate never sends anything but the masked question to a provider, never exceeds the total
 // time cap, and falls back to the offline translator when the AI path fails.
 func (t *Translator) Translate(ctx context.Context, user, question string) (*Outcome, error) {
@@ -183,7 +202,7 @@ aiPhase:
 				break
 			}
 			sys, usr := SystemPrompt, UserPrompt(clean, repair)
-			res, err := t.Quota.Reserve(user, EstimateTokens(sys, usr, maxOut))
+			res, err := t.quota().Reserve(user, EstimateTokens(sys, usr, maxOut))
 			if err != nil {
 				var qe *quota.Error
 				if errors.As(err, &qe) {
@@ -198,7 +217,7 @@ aiPhase:
 				d = remaining
 			}
 			cctx, cancel := context.WithTimeout(ctx, d)
-			resp, err := prov.Complete(cctx, Request{System: sys, User: usr, MaxTokens: maxOut})
+			resp, err := safeComplete(cctx, prov, Request{System: sys, User: usr, MaxTokens: maxOut})
 			cancel()
 			if err != nil {
 				var ce *CallError
