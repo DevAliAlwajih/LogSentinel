@@ -77,6 +77,16 @@ func (s *Server) Handler() http.Handler {
 	return s.secure(mux)
 }
 
+// HTTPServer returns an http.Server with conservative timeouts (slow-client protection).
+func (s *Server) HTTPServer(addr string) *http.Server {
+	s.init()
+	return &http.Server{
+		Addr: addr, Handler: s.Handler(), ErrorLog: s.Logger,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 30 * time.Second,
+		IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+	}
+}
+
 // secure adds headers and recovers from panics so one bad request can never kill the server.
 func (s *Server) secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
