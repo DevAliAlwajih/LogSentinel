@@ -62,17 +62,26 @@ func (d *Dataset) RawLine(n int) (string, bool, bool) {
 
 // Store keeps a few datasets in memory (bounded, least-recently-used eviction).
 type Store struct {
-	mu  sync.Mutex
-	max int
-	m   map[string]*Dataset
+	mu       sync.Mutex
+	max      int
+	maxBytes int64
+	bytes    int64
+	m        map[string]*Dataset
 }
 
-// NewStore creates a store holding at most max datasets.
-func NewStore(max int) *Store {
+// NewStore creates a store holding at most max datasets and 1 GiB of raw data.
+func NewStore(max int) *Store { return NewStoreBytes(max, 1<<30) }
+
+// NewStoreBytes also caps the total raw bytes kept in memory (least recently used are evicted first;
+// the newest dataset is always kept, even if it alone exceeds the cap).
+func NewStoreBytes(max int, maxBytes int64) *Store {
 	if max < 1 {
 		max = 4
 	}
-	return &Store{max: max, m: map[string]*Dataset{}}
+	if maxBytes < 1 {
+		maxBytes = 1 << 30
+	}
+	return &Store{max: max, maxBytes: maxBytes, m: map[string]*Dataset{}}
 }
 
 // Add stores a dataset and returns it with a fresh unguessable ID.
@@ -82,7 +91,7 @@ func (s *Store) Add(raw []byte, res *ingest.Result) *Dataset {
 	d := &Dataset{ID: hex.EncodeToString(id[:]), Raw: raw, starts: lineStarts(raw), Parse: res, Loaded: time.Now(), lastUse: time.Now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for len(s.m) >= s.max {
+	for len(s.m) > 0 && (len(s.m) >= s.max || s.bytes+int64(len(raw)) > s.maxBytes) {
 		var oldest *Dataset
 		for _, x := range s.m {
 			if oldest == nil || x.lastUse.Before(oldest.lastUse) {
@@ -90,8 +99,10 @@ func (s *Store) Add(raw []byte, res *ingest.Result) *Dataset {
 			}
 		}
 		delete(s.m, oldest.ID)
+		s.bytes -= int64(len(oldest.Raw))
 	}
 	s.m[d.ID] = d
+	s.bytes += int64(len(raw))
 	return d
 }
 
