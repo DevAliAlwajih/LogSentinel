@@ -24,11 +24,11 @@ var ErrBadQuestion = errors.New("question must be 1-500 characters of text")
 
 var (
 	reDouble = regexp.MustCompile("\"([^\"\\n]{0,200})\"|`([^`\\n]{0,200})`")
-	reSingle = regexp.MustCompile(`(^|[\s(,:])'([^'\n]{1,200})'($|[\s),.?!;:])`)
+	reSingle = regexp.MustCompile(`(^|[\s(\[=,:])'([^'\n]{1,200})'($|[\s)\],.?!;:])`)
 	reEmail  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reIPv4   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b`)
 	reIPv6   = regexp.MustCompile(`\b(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}(?:/\d{1,3})?`)
-	rePath   = regexp.MustCompile(`(^|\s)(/[A-Za-z0-9_\-./%~]+)`)
+	rePath   = regexp.MustCompile(`(^|[\s(\[=,:])(/[A-Za-z0-9_\-./%~]+)`)
 	reToken  = regexp.MustCompile(`\b[A-Za-z0-9_\-]{24,}\b`)
 	reBigNum = regexp.MustCompile(`\b\d{9,}\b`)
 	rePH     = regexp.MustCompile(`\{[A-Z]+_\d+\}`)
@@ -112,9 +112,19 @@ func maskText(s string) string {
 // Restore puts the original literals back into the model's raw JSON text (JSON-escaped) and
 // rejects any placeholder the analyst's question did not contain (a hallucination).
 func (m *Masker) Restore(raw string) (string, error) {
-	for p, orig := range m.subs {
-		esc, _ := json.Marshal(orig)
-		raw = strings.ReplaceAll(raw, p, string(esc[1:len(esc)-1]))
+	for range len(m.subs) + 1 {
+		changed := false
+		for p, orig := range m.subs {
+			if !strings.Contains(raw, p) {
+				continue
+			}
+			esc, _ := json.Marshal(orig)
+			raw = strings.ReplaceAll(raw, p, string(esc[1:len(esc)-1]))
+			changed = true
+		}
+		if !changed {
+			break
+		}
 	}
 	if left := rePH.FindString(raw); left != "" {
 		return "", fmt.Errorf("model used unknown placeholder %s", left)
