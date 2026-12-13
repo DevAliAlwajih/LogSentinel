@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ApiError, ask, execute, getQuota } from "./api";
 import AskBar from "./components/AskBar";
 import LoadPanel from "./components/LoadPanel";
@@ -20,6 +20,9 @@ export default function App() {
   const [error, setError] = useState<{ message: string; notes: string[] } | null>(null);
   const [runError, setRunError] = useState("");
   const [quota, setQuota] = useState<QuotaInfo | null>(null);
+  // Every load/ask/run bumps this; a response is applied only if nothing newer started meanwhile,
+  // so a slow old answer can never overwrite the current dataset's state.
+  const gen = useRef(0);
 
   const refreshQuota = useCallback(() => {
     getQuota().then(setQuota).catch(() => undefined);
@@ -27,16 +30,19 @@ export default function App() {
 
   const onAsk = async (question: string) => {
     if (!info) return;
+    const mine = ++gen.current;
     setAsking(true);
     setError(null);
     setRunError("");
     try {
       const r = await ask(info.dataset_id, question);
+      if (mine !== gen.current) return;
       setPlan(r.plan);
       setResult(r.result);
       setMeta({ source: r.source, degraded: r.degraded, sanitized: r.sanitized, notes: r.notes });
       setDirty(false);
     } catch (e) {
+      if (mine !== gen.current) return;
       const err = e instanceof ApiError ? e : new ApiError(0, "Unexpected error");
       setError({ message: err.message, notes: err.notes });
       if (err.sanitized) setMeta({ source: "none", degraded: false, sanitized: err.sanitized, notes: err.notes });
@@ -48,14 +54,17 @@ export default function App() {
 
   const onRun = async () => {
     if (!info || !plan) return;
+    const mine = ++gen.current;
     setRunning(true);
     setRunError("");
     try {
       const r = await execute(info.dataset_id, plan);
+      if (mine !== gen.current) return;
       setPlan(r.plan);
       setResult(r.result);
       setDirty(false);
     } catch (e) {
+      if (mine !== gen.current) return;
       setRunError(e instanceof ApiError ? e.message : "Unexpected error");
     } finally {
       setRunning(false);
@@ -70,6 +79,7 @@ export default function App() {
       <LoadPanel
         info={info}
         onLoaded={(i) => {
+          gen.current++;
           setInfo(i);
           setPlan(null);
           setResult(null);
