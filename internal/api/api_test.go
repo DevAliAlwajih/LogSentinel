@@ -296,8 +296,12 @@ func TestHostileQuestionsAndModelOutputAreHarmless(t *testing.T) {
 func TestProviderPanicIsContained(t *testing.T) {
 	boom := &stub{fn: func(ctx context.Context, r ai.Request) (ai.Response, error) { panic("boom") }}
 	e := setup(t, boom, nil)
-	if code, _ := e.raw("POST", "/api/ask", []byte(fmt.Sprintf(`{"dataset_id":"%s","question":"top 3 ips by failed logins"}`, e.id))); code != 500 {
-		t.Fatalf("panic must become 500, got %d", code)
+	var ask askResp
+	if code := e.post("/api/ask", map[string]string{"dataset_id": e.id, "question": "top 3 ips by failed logins"}, &ask); code != 200 || !ask.Degraded {
+		t.Fatalf("a panicking provider must degrade to the offline translator, got %d", code)
+	}
+	if st := e.srv.Quota.Stats(); st.Calls != 1 || st.Tokens == 0 {
+		t.Fatalf("the reservation must stay charged, not leak: %+v", st)
 	}
 	if code, _ := e.raw("GET", "/api/health", nil); code != 200 {
 		t.Fatal("server must keep serving after a panic")
