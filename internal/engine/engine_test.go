@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -355,4 +356,32 @@ func BenchmarkSequence50k(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// Many goroutines run different plans over the SAME records: results must equal the serial run and the
+// race detector must stay quiet (the engine never mutates shared data).
+func TestConcurrentRunsShareRecordsSafely(t *testing.T) {
+	recs, _ := load(t, 20000, 8)
+	plans := []string{
+		seqPlan(5, 10), seqPlan(3, 30),
+		`{"steps":[{"op":"filter","conds":[{"field":"event","op":"eq","value":"login_failed"}]},{"op":"group_count","group_by":"ip"},{"op":"threshold","min":3},{"op":"sort_limit","sort_by":"count","desc":true,"limit":5}]}`,
+		`{"steps":[{"op":"filter","conds":[{"field":"status","op":"gte","value":"400"}]},{"op":"sort_limit","sort_by":"ts","desc":true,"limit":100}]}`,
+	}
+	want := make([]*Result, len(plans))
+	for i, p := range plans {
+		want[i], _ = Run(context.Background(), recs, mustPlan(t, p))
+	}
+	var wg sync.WaitGroup
+	for g := 0; g < 32; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			i := g % len(plans)
+			got, err := Run(context.Background(), recs, mustPlan(t, plans[i]))
+			if err != nil || got.Total != want[i].Total || !reflect.DeepEqual(got.Groups, want[i].Groups) || !reflect.DeepEqual(got.Lines, want[i].Lines) {
+				t.Errorf("goroutine %d: result differs from serial run", g)
+			}
+		}(g)
+	}
+	wg.Wait()
 }
