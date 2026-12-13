@@ -97,11 +97,7 @@ func main() {
 	if host, _, err := net.SplitHostPort(*addr); err == nil && host != "127.0.0.1" && host != "localhost" {
 		logger.Printf("WARNING: listening on %s; the API has no authentication, keep it on localhost or behind a trusted proxy", *addr)
 	}
-	hs := &http.Server{
-		Addr: *addr, Handler: srv.Handler(),
-		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second,
-		MaxHeaderBytes: 16 << 10, ErrorLog: logger,
-	}
+	hs := srv.HTTPServer(*addr)
 	logger.Printf("listening on http://%s", *addr)
 	logger.Fatal(hs.ListenAndServe())
 }
