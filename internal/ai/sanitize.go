@@ -24,11 +24,10 @@ var ErrBadQuestion = errors.New("question must be 1-500 characters of text")
 
 var (
 	reDouble = regexp.MustCompile("\"([^\"\\n]{0,200})\"|`([^`\\n]{0,200})`")
-	reSingle = regexp.MustCompile(`(^|[\s(\[=,:])'([^'\n]{1,200})'($|[\s)\],.?!;:])`)
 	reEmail  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	reIPv4   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?\b`)
 	reIPv6   = regexp.MustCompile(`\b(?:[0-9A-Fa-f]{1,4}:){2,7}[0-9A-Fa-f]{0,4}(?:/\d{1,3})?`)
-	rePath   = regexp.MustCompile(`(^|[\s(\[=,:])(/[A-Za-z0-9_\-./%~]+)`)
+	rePath   = regexp.MustCompile(`(^|[^A-Za-z0-9_])(/[A-Za-z0-9_\-./%~]+)`)
 	reToken  = regexp.MustCompile(`\b[A-Za-z0-9_\-]{24,}\b`)
 	reBigNum = regexp.MustCompile(`\b\d{9,}\b`)
 	rePH     = regexp.MustCompile(`\{[A-Z]+_\d+\}`)
@@ -36,11 +35,23 @@ var (
 
 // Masker replaces literals with placeholders and remembers the mapping locally.
 type Masker struct {
-	subs  map[string]string // placeholder -> original
+	subs  map[string]string // placeholder -> original (what the placeholder stands for)
+	raw   map[string]string // placeholder -> text as typed, including quote marks (for nested expansion)
 	count map[string]int
 }
 
-func newMasker() *Masker { return &Masker{subs: map[string]string{}, count: map[string]int{}} }
+func newMasker() *Masker {
+	return &Masker{subs: map[string]string{}, raw: map[string]string{}, count: map[string]int{}}
+}
+
+// phq masks a quoted literal: the placeholder stands for the inner text, raw keeps the quotes.
+func (m *Masker) phq(inner, raw string) string {
+	p := m.ph("STR", inner)
+	if _, ok := m.raw[p]; !ok {
+		m.raw[p] = raw
+	}
+	return p
+}
 
 func (m *Masker) ph(kind, original string) string {
 	for p, o := range m.subs { // same literal -> same placeholder
@@ -76,14 +87,11 @@ func Sanitize(q string) (string, *Masker, error) {
 		return "", nil, ErrBadQuestion
 	}
 	m := newMasker()
-	q = reDouble.ReplaceAllStringFunc(q, func(s string) string { return m.ph("STR", s[1:len(s)-1]) })
-	q = reSingle.ReplaceAllStringFunc(q, func(s string) string {
-		sm := reSingle.FindStringSubmatch(s)
-		return sm[1] + m.ph("STR", sm[2]) + sm[3]
-	})
+	q = reDouble.ReplaceAllStringFunc(q, func(s string) string { return m.phq(s[1:len(s)-1], s) })
+	q = maskSingleQuoted(q, m)
 	// An unterminated quote would leave a literal exposed: mask everything after it.
 	if i := strings.IndexAny(q, "\"`"); i >= 0 {
-		q = q[:i] + m.ph("STR", q[i+1:])
+		q = q[:i] + m.ph("STR", m.expand(q[i+1:]))
 	}
 	q = reEmail.ReplaceAllStringFunc(q, func(s string) string { return m.ph("EMAIL", s) })
 	q = reIPv4.ReplaceAllStringFunc(q, func(s string) string { return m.ph("IP", s) })
@@ -95,6 +103,34 @@ func Sanitize(q string) (string, *Masker, error) {
 	q = reToken.ReplaceAllStringFunc(q, func(s string) string { return m.ph("TOKEN", s) })
 	q = reBigNum.ReplaceAllStringFunc(q, func(s string) string { return m.ph("NUM", s) })
 	return q, m, nil
+}
+
+// maskSingleQuoted masks 'quoted literals'. A manual scanner (not a regexp) so that adjacent quoted
+// literals sharing one separator are all masked; an apostrophe inside a word (who's) is left alone.
+func maskSingleQuoted(q string, m *Masker) string {
+	var out strings.Builder
+	for i := 0; i < len(q); {
+		if q[i] == '\'' && (i == 0 || strings.IndexByte(" \t(,:;=[", q[i-1]) >= 0) {
+			end := -1
+			for j := i + 1; j < len(q) && j-i-1 <= 200; j++ {
+				if q[j] == '\n' {
+					break
+				}
+				if q[j] == '\'' && j > i+1 && (j+1 == len(q) || strings.IndexByte(" \t),.?!;:]", q[j+1]) >= 0) {
+					end = j
+					break
+				}
+			}
+			if end > 0 {
+				out.WriteString(m.phq(q[i+1:end], q[i:end+1]))
+				i = end + 1
+				continue
+			}
+		}
+		out.WriteByte(q[i])
+		i++
+	}
+	return out.String()
 }
 
 // maskText masks arbitrary text (e.g. an error message) without keeping the mapping.
@@ -112,24 +148,36 @@ func maskText(s string) string {
 // Restore puts the original literals back into the model's raw JSON text (JSON-escaped) and
 // rejects any placeholder the analyst's question did not contain (a hallucination).
 func (m *Masker) Restore(raw string) (string, error) {
-	for range len(m.subs) + 1 {
-		changed := false
-		for p, orig := range m.subs {
-			if !strings.Contains(raw, p) {
-				continue
+	unknown := ""
+	// Single pass: restored text is never rescanned, so the result cannot depend on map order.
+	raw = rePH.ReplaceAllStringFunc(raw, func(p string) string {
+		orig, ok := m.subs[p]
+		if !ok {
+			if unknown == "" {
+				unknown = p
 			}
-			esc, _ := json.Marshal(orig)
-			raw = strings.ReplaceAll(raw, p, string(esc[1:len(esc)-1]))
-			changed = true
+			return p
 		}
-		if !changed {
-			break
-		}
-	}
-	if left := rePH.FindString(raw); left != "" {
-		return "", fmt.Errorf("model used unknown placeholder %s", left)
+		esc, _ := json.Marshal(orig)
+		return string(esc[1 : len(esc)-1])
+	})
+	if unknown != "" {
+		return "", fmt.Errorf("model used unknown placeholder %s", unknown)
 	}
 	return raw, nil
+}
+
+// expand replaces placeholders inside s by their originals (used when one literal swallows another).
+func (m *Masker) expand(s string) string {
+	return rePH.ReplaceAllStringFunc(s, func(p string) string {
+		if r, ok := m.raw[p]; ok {
+			return r
+		}
+		if o, ok := m.subs[p]; ok {
+			return o
+		}
+		return p
+	})
 }
 
 // Count reports how many literals were masked.
