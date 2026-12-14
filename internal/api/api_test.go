@@ -345,11 +345,10 @@ func TestConcurrentUsersShareQuotaExactly(t *testing.T) {
 
 func TestStoreEvictsOldestAndRawLines(t *testing.T) {
 	s := NewStore(2)
+	// No sleeps: LRU order must not depend on wall-clock resolution (Windows ticks at ~1-15ms).
 	d1 := s.Add([]byte("a\nb\r\nc"), nil)
-	time.Sleep(2 * time.Millisecond)
 	d2 := s.Add([]byte("x"), nil)
 	s.Get(d1.ID)
-	time.Sleep(2 * time.Millisecond)
 	s.Add([]byte("y"), nil)
 	if _, ok := s.Get(d2.ID); ok {
 		t.Fatal("least recently used must be evicted")

@@ -242,10 +242,15 @@ func TestMixedFailureStormRespectsCapsAndBudget(t *testing.T) {
 	})
 	var wg sync.WaitGroup
 	var fiveXX, slow, ok int64
+	// At most 32 requests in flight: this still overlaps heavily, but keeps the client's own connection
+	// backlog (SYN retransmits after ~3s on Windows) from being mistaken for server slowness.
+	gate := make(chan struct{}, 32)
 	for i := 0; i < 200; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			gate <- struct{}{}
+			defer func() { <-gate }()
 			q := fmt.Sprintf("which ips had %d failed logins then admin within %d minutes", i%20+1, i/20+1)
 			start := time.Now()
 			code, _ := e.raw("POST", "/api/ask", []byte(fmt.Sprintf(`{"dataset_id":"%s","question":"%s"}`, e.id, q)))
