@@ -122,7 +122,7 @@ unterminated quotes exposed text; a panicking provider leaked its quota reservat
 ## Known limits
 
 - No authentication and per-user quota is keyed by TCP peer address (all users behind one proxy share it).
-- Free-tier model names and limits change; override with `GROQ_MODEL`, `GEMINI_MODEL`, `OPENROUTER_MODEL`.
+- Free-tier model names and limits change. If a provider answers `HTTP 404 (...)` the Attempt log shows its own reason (usually a retired model); override with `GROQ_MODEL`, `GEMINI_MODEL`, `OPENROUTER_MODEL`. Defaults: `openai/gpt-oss-120b`, `gemini-3.8-flash`, `google/gemma-4-26b-a4b-it:free`.
 - Everything is held in memory (default: 4 datasets, 1 GiB total, 256 MiB per upload).
 - The offline translator understands a small set of question patterns only.
 
