@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"flag"
 	"log"
 	"net"
@@ -66,14 +67,15 @@ func main() {
 		UserCalls: envInt("AI_USER_CALLS", 30), UserTokens: envInt("AI_USER_TOKENS", 60000), Window: window,
 	})
 	client := &http.Client{Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 4 * time.Second,
-		MaxIdleConns: 20, IdleConnTimeout: 60 * time.Second,
+		Proxy: http.ProxyFromEnvironment, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: 6 * time.Second,
+		MaxIdleConns: 20, IdleConnTimeout: 5 * time.Minute,
 	}}
 	providers := ai.FromEnv(os.Getenv, client)
 	names := make([]string, len(providers))
 	for i, p := range providers {
 		names[i] = p.Name()
 	}
+	ai.WarmUp(context.Background(), client, providers)
 	logger.Printf("AI providers (in order): %v; quota %d calls/%d tokens per %s", names, q.Limits().MaxCalls, q.Limits().MaxTokens, window)
 	if len(providers) == 0 {
 		logger.Printf("no API keys found: running with the offline rule-based translator only")
