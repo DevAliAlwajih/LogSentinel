@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const maxResponseBytes = 1 << 20
@@ -259,7 +260,7 @@ func FromEnv(getenv func(string) string, client *http.Client) []Provider {
 			}
 		case "gemini":
 			if k := getenv("GEMINI_API_KEY"); k != "" {
-				out = append(out, &Gemini{APIKey: k, Model: orDefault(getenv("GEMINI_MODEL"), "gemini-3.8-flash"), Client: client})
+				out = append(out, &Gemini{APIKey: k, Model: orDefault(getenv("GEMINI_MODEL"), "gemini-3.5-flash-lite"), Client: client})
 			}
 		case "openrouter":
 			if k := getenv("OPENROUTER_API_KEY"); k != "" {
@@ -285,4 +286,35 @@ func groqExtra(model string) map[string]any {
 		return map[string]any{"reasoning_effort": "low"}
 	}
 	return nil
+}
+
+// WarmUp opens (and pools) a TLS connection to every configured provider host in the background, so the first
+// real question does not pay a cold TCP+TLS handshake. It sends no key and no data: just a bodiless HEAD request.
+func WarmUp(ctx context.Context, c *http.Client, ps []Provider) {
+	for _, p := range ps {
+		var u string
+		switch v := p.(type) {
+		case *OpenAICompat:
+			u = v.BaseURL
+		case *Gemini:
+			u = v.BaseURL
+			if u == "" {
+				u = "https://generativelanguage.googleapis.com/v1beta"
+			}
+		}
+		if u == "" {
+			continue
+		}
+		go func(u string) {
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(cctx, http.MethodHead, u, nil)
+			if err != nil {
+				return
+			}
+			if resp, err := c.Do(req); err == nil {
+				resp.Body.Close()
+			}
+		}(u)
+	}
 }

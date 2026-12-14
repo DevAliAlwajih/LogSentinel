@@ -176,6 +176,12 @@ func (t *Translator) Translate(ctx context.Context, user, question string) (*Out
 	ctx, cancelAll := context.WithTimeout(ctx, total)
 	defer cancelAll()
 	aiDeadline := start.Add(total - margin)
+	// The first provider may need a cold TCP+TLS handshake (measured 1.3-2.6s on some networks), so it gets a
+	// longer slice; fallbacks get the normal one. An explicit PerProvider applies to every provider.
+	first, tried := per, 0
+	if t.PerProvider <= 0 {
+		first = 5 * time.Second
+	}
 
 	if e, ok := t.cacheGet(clean); ok {
 		if p, err := t.build(e.raw, mask, question); err == nil {
@@ -213,9 +219,13 @@ aiPhase:
 				break aiPhase // quota is shared: no provider may be called
 			}
 			d := per
+			if tried == 0 {
+				d = first
+			}
 			if remaining < d {
 				d = remaining
 			}
+			tried++
 			cctx, cancel := context.WithTimeout(ctx, d)
 			resp, err := safeComplete(cctx, prov, Request{System: sys, User: usr, MaxTokens: maxOut})
 			cancel()

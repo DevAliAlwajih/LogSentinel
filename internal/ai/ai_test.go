@@ -562,7 +562,24 @@ func TestDefaultModelsAndGptOssReasoningEffort(t *testing.T) {
 	if groqExtra("llama-3.3-70b-versatile") != nil {
 		t.Fatal("reasoning_effort must only be sent to gpt-oss models")
 	}
-	if ps[1].(*Gemini).Model != "gemini-3.8-flash" || ps[2].(*OpenAICompat).Model != "google/gemma-4-26b-a4b-it:free" {
+	if ps[1].(*Gemini).Model != "gemini-3.5-flash-lite" || ps[2].(*OpenAICompat).Model != "google/gemma-4-26b-a4b-it:free" {
 		t.Fatal("unexpected default models")
+	}
+}
+
+// A cold handshake can make the first provider slower than the usual 3.5s slice: with default timings it must
+// still be allowed to answer (the 8s total cap is unchanged).
+func TestFirstProviderGetsLongerSliceForColdHandshake(t *testing.T) {
+	f := newFake(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(3800 * time.Millisecond)
+		fmt.Fprint(w, completion(goodPlan))
+	})
+	tr := &Translator{Providers: []Provider{f.provider("slow")}, Total: 7 * time.Second}
+	out, err := tr.Translate(context.Background(), "u", "which ips had 5 failed logins then admin within 10 minutes")
+	if err != nil || out.Source != "ai:slow" {
+		t.Fatalf("source=%v err=%v notes=%v", out, err, out.Notes)
+	}
+	if out.Elapsed > 7*time.Second {
+		t.Fatalf("total cap exceeded: %v", out.Elapsed)
 	}
 }
