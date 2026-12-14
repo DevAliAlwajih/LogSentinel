@@ -67,6 +67,26 @@ func TestSanitizeMasksUnterminatedQuote(t *testing.T) {
 	}
 }
 
+func TestRestoreIsDeterministicWhenLiteralsNest(t *testing.T) {
+	// Regression found by fuzzing: an unterminated quote swallowing an earlier placeholder.
+	for i := 0; i < 200; i++ { // map order is random: the old implementation failed intermittently
+		clean, m, err := Sanitize("\"0``0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, _ := json.Marshal(map[string]string{"v": clean})
+		got, err := m.Restore(string(doc))
+		if err != nil {
+			t.Fatalf("iteration %d: %v", i, err)
+		}
+		var back map[string]string
+		json.Unmarshal([]byte(got), &back)
+		if back["v"] != "0``0" {
+			t.Fatalf("original literal must be restored exactly, got %q", back["v"])
+		}
+	}
+}
+
 func TestSanitizeRejectsBadInput(t *testing.T) {
 	for name, q := range map[string]string{"empty": "  \n ", "too long": strings.Repeat("a ", 400), "bad utf8": "abc\xff\xfe"} {
 		if _, _, err := Sanitize(q); !errors.Is(err, ErrBadQuestion) {
@@ -448,5 +468,101 @@ func TestConcurrentTranslateNeverExceedsSharedQuota(t *testing.T) {
 	// 4 users x 25 = 100 > 50 global, so exactly 50 reach the provider.
 	if f.count() != budget || aiN != budget || errN != 0 || offN != 300-budget {
 		t.Fatalf("provider hits=%d ai=%d offline=%d errors=%d", f.count(), aiN, offN, errN)
+	}
+}
+
+// ---------- extra adversarial cases ----------
+
+func TestOversizedPlanFromModelIsRejected(t *testing.T) {
+	huge := `{"steps":[{"op":"filter","conds":[{"field":"path","op":"in","values":[` + strings.Repeat(`"/aaaaaaaaaaaaaaaaaaaa",`, 4000) + `"/z"]}]}]}`
+	f := newFake(t, ok(huge))
+	out, err := newTr(nil, f.provider("p")).Translate(context.Background(), "u", headline)
+	if err != nil || out.Source != "offline" {
+		t.Fatalf("%v %+v", err, out)
+	}
+}
+
+func TestNilQuotaMeansUnlimitedNotPanic(t *testing.T) {
+	f := newFake(t, ok(goodPlan))
+	tr := &Translator{Providers: []Provider{f.provider("p")}, Total: time.Second}
+	if out, err := tr.Translate(context.Background(), "u", headline); err != nil || out.Source != "ai:p" {
+		t.Fatalf("%v %+v", err, out)
+	}
+}
+
+func TestProviderPanicDoesNotLeakReservation(t *testing.T) {
+	q := quota.New(quota.Limits{MaxCalls: 5})
+	tr := &Translator{Providers: []Provider{panicker{}}, Quota: q, Total: time.Second}
+	out, err := tr.Translate(context.Background(), "u", headline)
+	if err != nil || out.Source != "offline" {
+		t.Fatalf("%v %+v", err, out)
+	}
+	if s := q.Stats(); s.Calls != 1 || s.Tokens == 0 {
+		t.Fatalf("a panicking call must settle as charged: %+v", s)
+	}
+}
+
+type panicker struct{}
+
+func (panicker) Name() string                                        { return "panicker" }
+func (panicker) Complete(context.Context, Request) (Response, error) { panic("provider bug") }
+
+func TestCancelledContextReturnsPromptlyAndSettlesQuota(t *testing.T) {
+	q := quota.New(quota.Limits{})
+	f := newFake(t, hang)
+	tr := newTr(q, f.provider("p"))
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
+	start := time.Now()
+	tr.Translate(ctx, "u", headline)
+	if time.Since(start) > time.Second {
+		t.Fatalf("cancellation ignored for %v", time.Since(start))
+	}
+	if s := q.Stats(); s.Calls != 1 || s.Tokens == 0 {
+		t.Fatalf("%+v", s)
+	}
+}
+
+func TestProviderErrorDetailIsShownSanitisedAndTruncated(t *testing.T) {
+	long := strings.Repeat("x", 500)
+	for name, tc := range map[string]struct{ body, want string }{
+		"openai style":  {`{"error":{"message":"The model ` + "`old`" + ` does not exist"}}`, "does not exist"},
+		"string style":  {`{"error":"model_not_found"}`, "model_not_found"},
+		"control chars": {`{"error":{"message":"line1\nline2\u0000"}}`, "line1 line2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake(t, func(_ int, w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(404)
+				fmt.Fprint(w, tc.body)
+			})
+			_, err := f.provider("p").Complete(context.Background(), Request{System: "s", User: "u", MaxTokens: 10})
+			if err == nil || !strings.Contains(err.Error(), "p: HTTP 404 (") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	if d := errorDetail([]byte(`{"error":{"message":"` + long + `"}}`)); len(d) > 170 {
+		t.Fatalf("detail not truncated: %d", len(d))
+	}
+	if d := errorDetail([]byte(`<html>Not Found</html>`)); d != "" {
+		t.Fatalf("non-JSON body must give no detail, got %q", d)
+	}
+}
+
+func TestDefaultModelsAndGptOssReasoningEffort(t *testing.T) {
+	env := map[string]string{"GROQ_API_KEY": "k", "GEMINI_API_KEY": "k", "OPENROUTER_API_KEY": "k"}
+	ps := FromEnv(func(k string) string { return env[k] }, nil)
+	if len(ps) != 3 {
+		t.Fatalf("want 3 providers, got %d", len(ps))
+	}
+	g := ps[0].(*OpenAICompat)
+	if g.Model != "openai/gpt-oss-120b" || g.Extra["reasoning_effort"] != "low" {
+		t.Fatalf("groq default: %+v", g)
+	}
+	if groqExtra("llama-3.3-70b-versatile") != nil {
+		t.Fatal("reasoning_effort must only be sent to gpt-oss models")
+	}
+	if ps[1].(*Gemini).Model != "gemini-3.8-flash" || ps[2].(*OpenAICompat).Model != "google/gemma-4-26b-a4b-it:free" {
+		t.Fatal("unexpected default models")
 	}
 }

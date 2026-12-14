@@ -29,7 +29,7 @@ type Translator struct {
 	Total       time.Duration // hard cap for the whole call including fallback (default 8s)
 	Margin      time.Duration // time kept free for local work after the AI phase (default 400ms)
 	PerProvider time.Duration // cap per provider attempt (default 3.5s)
-	MaxOut      int           // max completion tokens (default 700)
+	MaxOut      int           // max completion tokens (default 1500; headroom for reasoning models)
 	Cooldown    time.Duration // circuit-breaker pause after repeated failures (default 30s)
 	NoFallback  bool
 
@@ -57,7 +57,7 @@ func (t *Translator) defaults() (total, margin, per time.Duration, maxOut int, c
 		per = 3500 * time.Millisecond
 	}
 	if maxOut <= 0 {
-		maxOut = 700
+		maxOut = 1500
 	}
 	if cool <= 0 {
 		cool = 30 * time.Second

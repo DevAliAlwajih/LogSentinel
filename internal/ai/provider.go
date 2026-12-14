@@ -35,13 +35,17 @@ type Provider interface {
 // CallError describes a failed provider call.
 type CallError struct {
 	Provider string
-	Status   int   // HTTP status, 0 for transport errors
-	Sent     bool  // the request may have been processed upstream (tokens may be spent)
-	Err      error // underlying cause
+	Status   int    // HTTP status, 0 for transport errors
+	Sent     bool   // the request may have been processed upstream (tokens may be spent)
+	Err      error  // underlying cause
+	Detail   string // short, sanitised message from the provider's error body (e.g. "model not found")
 }
 
 func (e *CallError) Error() string {
 	if e.Status != 0 {
+		if e.Detail != "" {
+			return fmt.Sprintf("%s: HTTP %d (%s)", e.Provider, e.Status, e.Detail)
+		}
 		return fmt.Sprintf("%s: HTTP %d", e.Provider, e.Status)
 	}
 	return fmt.Sprintf("%s: %v", e.Provider, e.Err)
@@ -72,7 +76,7 @@ func doJSON(ctx context.Context, c *http.Client, name, url string, headers map[s
 		return &CallError{Provider: name, Sent: true, Err: fmt.Errorf("read body: %s", redactErr(err))}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return &CallError{Provider: name, Status: resp.StatusCode, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return &CallError{Provider: name, Status: resp.StatusCode, Err: fmt.Errorf("HTTP %d", resp.StatusCode), Detail: errorDetail(data)}
 	}
 	if len(data) > maxResponseBytes {
 		return &CallError{Provider: name, Sent: true, Err: fmt.Errorf("response too large")}
@@ -81,6 +85,38 @@ func doJSON(ctx context.Context, c *http.Client, name, url string, headers map[s
 		return &CallError{Provider: name, Sent: true, Err: fmt.Errorf("bad response JSON")}
 	}
 	return nil
+}
+
+// errorDetail extracts a short human-readable reason from a provider error body such as
+// {"error":{"message":"The model `x` does not exist"}} or {"error":"..."}. It is shown only to the analyst
+// (it is the provider's text, not log data), stripped of control characters and truncated.
+func errorDetail(data []byte) string {
+	var e struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(data, &e) != nil || len(e.Error) == 0 {
+		return ""
+	}
+	var msg string
+	var obj struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(e.Error, &obj) == nil && obj.Message != "" {
+		msg = obj.Message
+	} else {
+		_ = json.Unmarshal(e.Error, &msg)
+	}
+	msg = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, msg)
+	msg = strings.TrimSpace(msg)
+	if len(msg) > 160 {
+		msg = strings.ToValidUTF8(msg[:160], "") + "…"
+	}
+	return msg
 }
 
 func redactErr(err error) string {
@@ -101,6 +137,7 @@ type OpenAICompat struct {
 	Model        string
 	Headers      map[string]string
 	JSONMode     bool
+	Extra        map[string]any // extra top-level request fields, e.g. reasoning_effort for gpt-oss
 	Client       *http.Client
 }
 
@@ -118,6 +155,9 @@ func (p *OpenAICompat) Complete(ctx context.Context, r Request) (Response, error
 	}
 	if p.JSONMode {
 		body["response_format"] = map[string]string{"type": "json_object"}
+	}
+	for k, v := range p.Extra {
+		body[k] = v
 	}
 	h := map[string]string{"Authorization": "Bearer " + p.APIKey}
 	for k, v := range p.Headers {
@@ -215,16 +255,16 @@ func FromEnv(getenv func(string) string, client *http.Client) []Provider {
 		case "groq":
 			if k := getenv("GROQ_API_KEY"); k != "" {
 				out = append(out, &OpenAICompat{ProviderName: "groq", BaseURL: "https://api.groq.com/openai/v1", APIKey: k,
-					Model: orDefault(getenv("GROQ_MODEL"), "llama-3.3-70b-versatile"), JSONMode: true, Client: client})
+					Model: orDefault(getenv("GROQ_MODEL"), "openai/gpt-oss-120b"), JSONMode: true, Client: client, Extra: groqExtra(orDefault(getenv("GROQ_MODEL"), "openai/gpt-oss-120b"))})
 			}
 		case "gemini":
 			if k := getenv("GEMINI_API_KEY"); k != "" {
-				out = append(out, &Gemini{APIKey: k, Model: orDefault(getenv("GEMINI_MODEL"), "gemini-2.0-flash"), Client: client})
+				out = append(out, &Gemini{APIKey: k, Model: orDefault(getenv("GEMINI_MODEL"), "gemini-3.8-flash"), Client: client})
 			}
 		case "openrouter":
 			if k := getenv("OPENROUTER_API_KEY"); k != "" {
 				out = append(out, &OpenAICompat{ProviderName: "openrouter", BaseURL: "https://openrouter.ai/api/v1", APIKey: k,
-					Model: orDefault(getenv("OPENROUTER_MODEL"), "meta-llama/llama-3.3-70b-instruct:free"), JSONMode: true, Client: client,
+					Model: orDefault(getenv("OPENROUTER_MODEL"), "google/gemma-4-26b-a4b-it:free"), JSONMode: true, Client: client,
 					Headers: map[string]string{"X-Title": "LogSentinel"}})
 			}
 		}
@@ -237,4 +277,12 @@ func orDefault(s, d string) string {
 		return d
 	}
 	return strings.TrimSpace(s)
+}
+
+// groqExtra keeps reasoning models (gpt-oss) from spending the whole output budget on hidden reasoning.
+func groqExtra(model string) map[string]any {
+	if strings.HasPrefix(model, "openai/gpt-oss") {
+		return map[string]any{"reasoning_effort": "low"}
+	}
+	return nil
 }
