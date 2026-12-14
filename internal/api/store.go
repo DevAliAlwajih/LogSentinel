@@ -18,7 +18,7 @@ type Dataset struct {
 	starts  []int // byte offset of each physical line (index 0 = line 1)
 	Parse   *ingest.Result
 	Loaded  time.Time
-	lastUse time.Time
+	lastUse uint64 // logical clock value of the last use (never ties, unlike wall-clock time)
 }
 
 func lineStarts(b []byte) []int {
@@ -66,6 +66,7 @@ type Store struct {
 	max      int
 	maxBytes int64
 	bytes    int64
+	clock    uint64
 	m        map[string]*Dataset
 }
 
@@ -88,13 +89,15 @@ func NewStoreBytes(max int, maxBytes int64) *Store {
 func (s *Store) Add(raw []byte, res *ingest.Result) *Dataset {
 	var id [12]byte
 	_, _ = rand.Read(id[:])
-	d := &Dataset{ID: hex.EncodeToString(id[:]), Raw: raw, starts: lineStarts(raw), Parse: res, Loaded: time.Now(), lastUse: time.Now()}
+	d := &Dataset{ID: hex.EncodeToString(id[:]), Raw: raw, starts: lineStarts(raw), Parse: res, Loaded: time.Now()}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.clock++
+	d.lastUse = s.clock
 	for len(s.m) > 0 && (len(s.m) >= s.max || s.bytes+int64(len(raw)) > s.maxBytes) {
 		var oldest *Dataset
 		for _, x := range s.m {
-			if oldest == nil || x.lastUse.Before(oldest.lastUse) {
+			if oldest == nil || x.lastUse < oldest.lastUse {
 				oldest = x
 			}
 		}
@@ -112,7 +115,8 @@ func (s *Store) Get(id string) (*Dataset, bool) {
 	defer s.mu.Unlock()
 	d, ok := s.m[id]
 	if ok {
-		d.lastUse = time.Now()
+		s.clock++
+		d.lastUse = s.clock
 	}
 	return d, ok
 }
