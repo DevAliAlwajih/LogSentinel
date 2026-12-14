@@ -92,7 +92,7 @@ Performance: the 10-minute sequence question over the 50,000-row sample runs in 
 ## Running
 
 ```
-cp .env.example .env            # add your keys (never commit .env)
+cp .env            # add your keys (never commit .env)
 cd frontend && npm install && npm run build && cd ..
 go run ./cmd/server -static frontend/dist -data data/sample.log   # http://127.0.0.1:8080
 # development: go run ./cmd/server  and  cd frontend && npm run dev
